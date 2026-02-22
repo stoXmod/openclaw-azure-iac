@@ -16,6 +16,7 @@ yarn-error.log*
 *.tfstate.*
 *.tfvars
 *.tfplan
+tfplan
 !*.tfvars.example
 crash.log
 crash.*.log
@@ -25,3 +26,7 @@ override.tf.json
 *_override.tf.json
 .terraformrc
 terraform.rc
+
+# Infracost
+.infracost/
+.DS_Store

@@ -1,323 +1,252 @@
-# OpenClaw Azure Infrastructure
+# OpenClaw Multi-Cloud Infrastructure
 
-Terraform configuration for provisioning Azure infrastructure to host OpenClaw, optimized for Azure for Students subscription.
+**Secure, Automated Hosting for OpenClaw on Azure & Oracle Cloud.**
 
-## Overview
+This repository contains Infrastructure as Code (IaC) using Terraform to deploy an optimized OpenClaw instance on two cloud providers. It follows **SRE Best Practices** (Infrastructure as Code, Immutable Infrastructure) and leverages **Free Tier** resources where available.
 
-This repository contains Infrastructure as Code (IaC) using Terraform to deploy:
-- Ubuntu 22.04 LTS ARM64 Virtual Machine
-- Virtual Network with subnet
-- Network Security Group (SSH, HTTP, HTTPS)
-- Static Public IP
-- Automated OpenClaw installation via cloud-init
+## ✨ Features
 
-## Folder Structure
+### Multi-Cloud Support
+*   **Azure:** Tuned for Azure for Students (`Standard_B2pls_v2`).
+*   **Oracle Cloud:** Tuned for Always Free Tier (`VM.Standard.A1.Flex`).
+
+### Automation
+*   **One-Command Deploy:** Uses a `Makefile` to simplify Packer image builds and Terraform workflows.
+*   **Upcoming TUI Deployer:** A Go-based Terminal User Interface is roadmapped to wrap these workflows for an interactive, wizard-like deployment experience.
+*   **Immutable Infrastructure:** Pre-bakes tools (`tmux`, OpenClaw CLI) into a "Golden Image" using HashiCorp Packer for reliable, fast scaling.
+*   **Zero-Touch Provisioning:** Automatically injects the secure Gateway Token via `cloud-init`.
+
+### Security
+*   **Locked Down SSH:** Restricts SSH access to your specific IP `allowed_ssh_cidr`.
+*   **Secure Token:** Auto-generates a cryptographically secure `GATEWAY_TOKEN` and injects it into the VM environment.
+*   **Granular Network Security:**
+    *   **Oracle:** Uses **Network Security Groups (NSGs)** instead of broad Security Lists for precise firewall rules.
+    *   **Azure:** Uses **Application Security Groups (ASGs)** pattern via NSG rules.
+
+### Reliability
+*   **Encrypted State:** Sensitive data (tokens) are marked `sensitive` in Terraform.
+*   **Remote State (Optional):** Supports storing Terraform state in Azure Storage or OCI Object Storage for safety.
+*   **Automated Backups:**
+    *   **Azure:** Integrated Recovery Services Vault (Daily Backups).
+    *   **Oracle:** (Manual setup recommended for Free Tier).
+
+## 💰 Cost Comparison (Estimated: 2026 Feb 18 via Infracost)
+
+| Feature | Azure (Student B2pls_v2) | Oracle (Always Free A1) |
+|---------|--------------------------|-------------------------|
+| **Compute** | $16.35/mo | **$0.00/mo** |
+| **Storage** | $3.31/mo (64GB Disk) | **$0.00/mo (50GB)** |
+| **Network** | $3.65/mo (Public IP) | **$0.00/mo** |
+| **Backup** | ~$16.31/mo (Daily + Retention) | Manual/Scripts |
+| **Total** | **~$39.62/mo*** | **$0.00/mo** |
+
+*\*Azure costs are often covered by Student Credits ($100/yr). Oracle is Always Free.*
+
+## 🚀 Quick Start (Immutable Infrastructure)
+
+To run this project, you must first build a "Golden Image" (AMI/Custom Image) containing the pre-installed tools using HashiCorp Packer, and then deploy the infrastructure using Terraform.
+
+### Prerequisites
+1.  **Cloud Account:** Azure Subscription OR Oracle Cloud Account.
+2.  **Packer & Terraform:** `brew install hashicorp/tap/packer hashicorp/tap/terraform`
+3.  **SSH Key:** `ssh-keygen -t rsa -b 4096 -f ~/.ssh/id_rsa`
+4.  *(Optional)* **Azure CLI / OCI CLI** for remote state setup.
+5.  *(Optional)* **DevOps Tools:** `brew install tflint tfsec infracost terraform-docs`
+6.  **Git Hooks Engine (Husky):** Requires Node.js and `pnpm`. Initialize validations before contributing:
+    ```bash
+    npm install -g pnpm
+    pnpm install
+    ```
+
+### 1. Build the Golden Image (Packer)
+
+Run these commands from the **root** of the repository:
+
+**For Azure:**
+```bash
+# Ensure ARM_* environment variables are exported (ARM_CLIENT_ID, etc.)
+make build-azure
+# NOTE: Copy the output image name (e.g., openclaw-ubuntu-arm64-1708535212)
+```
+
+**For Oracle:**
+Packer needs to know where to securely boot the temporary compilation VM in your cloud. We provide this configuration declaratively via a variables file.
+
+Copy the example file and fill in your infrastructure OCIDs:
+```bash
+cd packer/oracle
+cp oracle.auto.pkrvars.hcl.example oracle.auto.pkrvars.hcl
+nano oracle.auto.pkrvars.hcl
+cd ../..
+```
+*(Make sure your `~/.oci/config` is correctly formatted in INI as shown in the next section).*
+
+To build using the Makefile wrapper, run from the root directory:
+```bash
+make build-oracle
+# NOTE: Copy the output image name (e.g., openclaw-ubuntu-arm64-1708535212)
+```
+
+### 2. Configure Terraform
+
+#### Option A: Azure (Student)
+```bash
+cd environments/dev/azure
+cp terraform.tfvars.example terraform.tfvars
+nano terraform.tfvars
+# Set 'allowed_ssh_cidr' to your public IP
+# Set 'custom_image_name' to the Packer output name from Step 1
+cd ../../..
+```
+
+#### Option B: Oracle Cloud (Free Tier)
+```bash
+cd environments/dev/oracle
+cp terraform.tfvars.example terraform.tfvars
+nano terraform.tfvars
+# Set 'allowed_ssh_cidr' to your public IP
+# Set 'custom_image_name' to the Packer output name from Step 1
+cd ../../..
+```
+
+**1. Required Oracle Authentication (Native Profile):**
+Create an OCI INI profile at `~/.oci/config`. Do **not** hardcode credentials into the `terraform.tfvars` file. Both Packer and Terraform natively read this file!
+```ini
+[DEFAULT]
+user=ocid1.user.oc1..xxxx
+fingerprint=05:ee:b8:b0...
+key_file=~/Documents/DevOps/OCI/key.pem
+tenancy=ocid1.tenancy.oc1..xxxx
+region=us-ashburn-1
+```
+
+**2. Required Infrastructure Configuration (`terraform.tfvars`):**
+*   `compartment_ocid`: The OCID where resources will be deployed.
+*   `allowed_ssh_cidr`: The exact IP address allowed to SSH in (e.g., `203.0.113.1/32`).
+*   `custom_image_name`: The exact image name outputted by the Packer build step.
+
+### 2. Setup Remote State (Recommended)
+Store your infrastructure state in the cloud to prevent data loss.
+
+**For Azure:**
+```bash
+make setup-state-azure  # Creates Storage Account & Generates backend.conf
+make init-azure         # Initializes with remote backend
+```
+
+**For Oracle:**
+```bash
+make setup-state-oracle # Shows instructions for OCI Object Storage
+# Follow instructions to create backend.conf
+make init-oracle        # Initializes with remote backend
+```
+
+*(You can skip this to use local state, but backing up `environments/` is critical).*
+
+### 3. Deploy
+
+Run from the root directory:
+
+**Deploy to Azure:**
+```bash
+make init-azure     # If not run in step 2
+make deploy-azure   # Validates, Plans, and Applies
+```
+
+**Deploy to Oracle:**
+```bash
+make init-oracle    # If not run in step 2
+make deploy-oracle  # Validates, Plans, and Applies
+```
+
+### 4. Connect & Configure
+The Makefile handles IP retrieval and SSH commands automatically.
+
+**Connect:**
+```bash
+make ssh-azure   # Connects as 'azureuser'
+# OR
+make ssh-oracle  # Connects as 'ubuntu'
+```
+
+> [!TIP]
+> **Highly Recommended Workflow:** Check out our [Universal SSH & Tmux Master Guide](file:///Users/nawodyaishan/Documents/GitHub/openclaw-azure-iac/docs/ssh_tmux_workflow.md) to learn how to keep your processes running flawlessly even if your WiFi drops!
+
+**Configure:**
+Inside the VM (works for both):
+```bash
+# 1. Verify installation
+openclaw --version
+
+# 2. Link your accounts (WhatsApp, Telegram, etc.)
+# Note: Your GATEWAY_TOKEN is already set in /etc/environment
+openclaw configure
+```
+
+### 5. Get Gateway Token
+If you need your secure Gateway Token for external clients:
+```bash
+make token-azure
+# OR
+make token-oracle
+```
+
+## 🛠️ Operations (Makefile)
+
+### Deployment & Access
+| Target | Description |
+|--------|-------------|
+| `build-[cloud]` | Build the Golden Image using Packer. |
+| `deploy-[cloud]` | Deploy entire stack using Terraform. |
+| `ssh-[cloud]` | SSH into VM. |
+| `destroy-[cloud]` | Destroy resources. |
+| `token-[cloud]` | Reveal the auto-generated `GATEWAY_TOKEN`. |
+| `setup-state-[cloud]` | Setup Remote State Storage. |
+
+### DevOps Best Practices
+| Target | Description | Tool Required |
+|--------|-------------|---------------|
+| `make lint` | Check code style & errors. | `tflint` |
+| `make security` | Scan for security vulnerabilities. | `tfsec` |
+| `make cost` | Estimate monthly cloud costs. | `infracost` |
+| `make docs` | Auto-generate README inputs/outputs. | `terraform-docs` |
+
+## 📂 Folder Structure
 
 ```
-openclaw-azure/
-├── infra/                          # Terraform configuration
-│   ├── providers.tf                # Azure provider configuration
-│   ├── variables.tf                # Input variable definitions
-│   ├── main.tf                     # Main resources (VM, networking)
-│   ├── outputs.tf                  # Output values (IP, SSH command)
-│   ├── backend.tf                  # Remote state config (optional)
-│   ├── cloud-init.yaml             # VM initialization script
-│   ├── terraform.tfvars            # Your variable values (gitignored)
-│   └── terraform.tfvars.example    # Example variable values
-├── src/                            # Application source (if any)
-├── .gitignore                      # Git ignore rules
+openclaw-azure-iac/
+├── Makefile                        # Multi-cloud commands
+├── environments/                   # Instantiated infrastructure environments
+│   └── dev/
+│       ├── azure/                  # Dev environment for Azure
+│       └── oracle/                 # Dev environment for Oracle
+├── modules/                        # Reusable Terraform logic
+│   ├── azure-openclaw/             # Core Azure configurations
+│   └── oracle-openclaw/            # Core Oracle configurations
+├── packer/                         # Immutable server configurations
+│   ├── azure/                      # Azure Packer template
+│   └── oracle/                     # Oracle Packer template
 └── README.md                       # This file
 ```
 
-## Prerequisites
 
-### 1. Azure Account
-- Azure for Students subscription (or any Azure subscription)
-- Note: Azure for Students has region restrictions. Allowed regions:
-  - `centralindia` (Central India)
-  - `eastasia` (East Asia)
-  - `uaenorth` (UAE North)
-  - `indonesiacentral` (Indonesia Central)
-  - `malaysiawest` (Malaysia West)
 
-### 2. Local Tools
+## ❓ Troubleshooting
 
-#### Azure CLI
-
-**macOS:**
-```bash
-brew install azure-cli
-```
-
-**Ubuntu/Debian:**
-```bash
-curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
-```
-
-**Windows (PowerShell as Administrator):**
-```powershell
-# Option 1: Using winget
-winget install -e --id Microsoft.AzureCLI
-
-# Option 2: Using MSI installer
-# Download from: https://aka.ms/installazurecliwindows
-
-# Option 3: Using Chocolatey
-choco install azure-cli
-```
-
-#### Terraform
-
-**macOS:**
-```bash
-brew install terraform
-```
-
-**Ubuntu/Debian:**
-```bash
-sudo apt-get update && sudo apt-get install -y gnupg software-properties-common
-wget -O- https://apt.releases.hashicorp.com/gpg | gpg --dearmor | sudo tee /usr/share/keyrings/hashicorp-archive-keyring.gpg
-echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
-sudo apt-get update && sudo apt-get install terraform
-```
-
-**Windows (PowerShell as Administrator):**
-```powershell
-# Option 1: Using winget
-winget install -e --id Hashicorp.Terraform
-
-# Option 2: Using Chocolatey
-choco install terraform
-
-# Option 3: Manual install
-# Download from: https://developer.hashicorp.com/terraform/downloads
-# Extract and add to PATH
-```
-
-### 3. SSH Key
-
-**macOS/Linux:**
-```bash
-# Generate SSH key (if you don't have one)
-ssh-keygen -t rsa -b 4096 -f ~/.ssh/azure_openclaw
-
-# Verify it exists
-ls ~/.ssh/azure_openclaw.pub
-```
-
-**Windows (PowerShell or Git Bash):**
-```powershell
-# Generate SSH key
-ssh-keygen -t rsa -b 4096 -f $env:USERPROFILE\.ssh\azure_openclaw
-
-# Verify it exists
-dir $env:USERPROFILE\.ssh\azure_openclaw.pub
-```
-
-> **Windows Note:** Update `ssh_public_key_path` in terraform.tfvars to use Windows path:
-> ```hcl
-> ssh_public_key_path = "C:/Users/YourUsername/.ssh/azure_openclaw.pub"
-> ```
-
-## VM Specifications
-
-| Property | Value |
-|----------|-------|
-| **VM Size** | Standard_B2pls_v2 |
-| **vCPUs** | 2 |
-| **RAM** | 4 GB |
-| **Architecture** | ARM64 |
-| **OS** | Ubuntu 22.04 LTS |
-| **Disk** | 64 GB Standard LRS |
-| **Region** | Central India |
-
-## Cost Estimate (Azure for Students)
-
-| Resource | Monthly Cost |
-|----------|-------------|
-| B2pls_v2 VM (4GB) | ~$25 |
-| 64GB Disk | ~$3 |
-| Static Public IP | ~$3.50 |
-| **Total** | **~$31.50/month** |
-
-Your $100 Azure for Students credit covers ~3 months of usage.
-
-> **Note:** B2pts_v2 (1GB RAM) is free tier but insufficient for builds. B2pls_v2 (4GB) is recommended.
-
-## Step-by-Step Deployment Guide
-
-### Step 1: Clone the Repository
-```bash
-git clone https://github.com/stoXmod/openclaw-azure
-cd openclaw-azure
-```
-
-### Step 2: Login to Azure
-```bash
-az login
-
-# Verify subscription
-az account show --query "{name:name, id:id}"
-```
-
-### Step 3: Configure Variables
-```bash
-cd infra
-
-# Copy example file
-cp terraform.tfvars.example terraform.tfvars
-
-# Edit with your values
-nano terraform.tfvars
-```
-
-**terraform.tfvars contents:**
-```hcl
-subscription_id     = "your-azure-subscription-id"
-resource_group_name = "openclaw-rg"
-location            = "centralindia"
-environment         = "dev"
-
-# VM Configuration
-vm_name             = "openclaw-vm"
-vm_size             = "Standard_B2pls_v2"
-disk_size_gb        = 64
-admin_username      = "azureuser"
-ssh_public_key_path = "~/.ssh/azure_openclaw.pub"
-```
-
-### Step 4: Initialize Terraform
-```bash
-terraform init
-```
-
-### Step 5: Validate Configuration
-```bash
-terraform validate
-```
-
-### Step 6: Preview Changes
-```bash
-terraform plan
-```
-
-### Step 7: Deploy
-```bash
-terraform apply
-```
-Type `yes` when prompted.
-
-### Step 8: Get Connection Details
-```bash
-terraform output
-```
-
-Output:
-```
-public_ip_address = "x.x.x.x"
-ssh_connection = "ssh azureuser@x.x.x.x"
-```
-
-## Post-Deployment Setup
-
-### Connect to VM
-```bash
-ssh -i ~/.ssh/azure_openclaw azureuser@<public-ip>
-```
-
-### Check Cloud-Init Status
-```bash
-# Wait for cloud-init to complete
-sudo cloud-init status --wait
-
-# View logs if needed
-sudo tail -f /var/log/cloud-init-output.log
-```
-
-### Configure OpenClaw
-```bash
-# Run OpenClaw setup
-openclaw setup
-
-# Follow the interactive prompts to configure your API keys
-```
-
-### Verify Installation
-```bash
-openclaw --version
-openclaw --help
-```
-
-## Managing Infrastructure
-
-### View Current State
-```bash
-terraform show
-```
-
-### Update Infrastructure
-```bash
-# After modifying .tf files
-terraform plan
-terraform apply
-```
-
-### Destroy Infrastructure
-```bash
-terraform destroy
-```
-Type `yes` when prompted.
-
-## Troubleshooting
-
-### Region Restriction Error (403 Forbidden)
-```
-Error: RequestDisallowedByAzure: Resource was disallowed by Azure
-```
-**Solution:** Change `location` in terraform.tfvars to an allowed region (centralindia, eastasia, etc.)
+### Oracle: "Out of Host Capacity"
+**Error:** `500 Internal Server Error` or `Out of capacity`.
+**Cause:** The Ampere A1 Free Tier is popular and sometimes regions run out of capacity.
+**Solution:**
+1.  Retry the deployment later (`make deploy-oracle`).
+2.  Switch regions if possible (requires new account/tenancy).
+3.  Upgrade to Pay-As-You-Go (you still get the free tier, but with higher priority).
 
 ### SSH Connection Refused
-```bash
-# Check if VM is running
-az vm show -g openclaw-rg -n openclaw-vm --query "powerState"
-
-# Check NSG rules
-az network nsg rule list -g openclaw-rg --nsg-name openclaw-vm-nsg -o table
-```
-
-### Cloud-Init Failed
-```bash
-# Check status
-sudo cloud-init status
-
-# View detailed logs
-sudo cat /var/log/cloud-init-output.log
-```
-
-### Low Memory Issues
-Add swap space:
-```bash
-sudo fallocate -l 2G /swapfile
-sudo chmod 600 /swapfile
-sudo mkswap /swapfile
-sudo swapon /swapfile
-echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-```
-
-## Security Notes
-
-- SSH is open to all IPs by default. For production, restrict `source_address_prefix` in the NSG to your IP.
-- `terraform.tfvars` contains sensitive data - it's gitignored by default.
-- Never commit `.tfstate` files to version control.
-
-## Files Not to Commit
-
-These are automatically gitignored:
-- `*.tfvars` (except `.tfvars.example`)
-- `*.tfstate*`
-- `.terraform/`
-- `*.tfplan`
+**Cause:** Your IP address changed or `allowed_ssh_cidr` is incorrect.
+**Solution:**
+1.  Check your IP: `curl ifconfig.me`
+2.  Update `environments/dev/[cloud]/terraform.tfvars`.
+3.  Run `make deploy-[cloud]` to update the Security Group rules.
 
 ## License
-
 MIT
